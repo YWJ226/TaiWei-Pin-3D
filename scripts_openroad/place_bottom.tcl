@@ -47,11 +47,15 @@ report_cross_tier_snapshot $before_report -label "place_bottom before"
 report_mixed_fanout_snapshot $mixed_before_report -label "place_bottom before"
 report_split_structure_snapshot $split_before_report -label "place_bottom before"
 
-set global_placement_args "-routability_driven -timing_driven"
+set hbt_args {}
+append_env_var hbt_args GPL_HBT_INFO -hbt_info 1
+append_env_var hbt_args GPL_HBT_MAPIDX -hbt_mapidx 1
+set timing_args $hbt_args
+append_env_var timing_args GPL_TIMING_DRIVEN_NO_RESIZE -timing_driven_no_resize 0
 log_cmd global_placement -density $place_density \
     -pad_left $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
     -pad_right $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
-    {*}$global_placement_args
+    -routability_driven -timing_driven {*}$timing_args
 pin3d_metrics_invalidate_cache
 report_cross_tier_transition $summary_report $before_report $after_report -label "place_bottom"
 report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "place_bottom"
@@ -66,7 +70,7 @@ handoff_write_stage_outputs $stage_paths \
   -write_image 1 \
   -write_manifest 1
 
-estimate_parasitics -placement
+estimate_parasitics -placement {*}$hbt_args
 source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 report_metrics 3 "global place_bottom" false false
 

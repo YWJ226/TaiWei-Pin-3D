@@ -13,6 +13,17 @@ proc _opt_lg_env_flag {name default_value} {
   }
 }
 
+if {[_opt_lg_env_flag OPENROAD_OPT_LG_ONLY 0]} {
+  set pad $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
+  set_placement_padding -global -left $pad -right $pad
+  puts "LG_ONLY detailed_placement"
+  detailed_placement
+  puts "LG_ONLY detailed_placement complete"
+  # The calling tier script reports timing on this legalized layout.
+  estimate_parasitics -placement
+  return
+}
+
 estimate_parasitics -placement
 
 set enable_repair_design [_opt_lg_env_flag OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN 1]

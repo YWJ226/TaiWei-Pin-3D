@@ -179,6 +179,7 @@ export ABC_AREA ?= 0
 export PLACE_PINS_ARGS
 
 export GPL_TIMING_DRIVEN ?= 1
+export GPL_TIMING_DRIVEN_NO_RESIZE ?= 0
 export GPL_ROUTABILITY_DRIVEN ?= 1
 
 export ENABLE_DPO ?= 1
