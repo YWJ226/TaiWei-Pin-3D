@@ -16,11 +16,17 @@ export WORK_HOME     ?= .
 # Script directories
 export OPENROAD_SCRIPTS_DIR ?= $(FLOW_HOME)/scripts_openroad
 export CADENCE_SCRIPTS_DIR  ?= $(FLOW_HOME)/scripts_cadence
+export SCRIPTS_3DSYN_DIR    ?= $(FLOW_HOME)/scripts_3dsyn
+export SCRIPTS_3DCTS_DIR    ?= $(FLOW_HOME)/scripts_3dcts
+export SCRIPTS_3DDP_DIR     ?= $(FLOW_HOME)/scripts_3ddp
 export UTILS_DIR            ?= $(FLOW_HOME)/util
 
 # ---------------- Design config ----------------
 # DESIGN_CONFIG ?= ./designs/nangate45_3D/gcd/config.mk
 include $(DESIGN_CONFIG)
+
+# Preserve the generic route setting unless a design defines a 3D-CTS override.
+export CTS3D_SKIP_INCREMENTAL_REPAIR ?= $(SKIP_INCREMENTAL_REPAIR)
 
 # ---------------- Platform names ----------------
 export 2D_PLATFORM ?= $(PLATFORM)
@@ -52,13 +58,17 @@ include $(PLATFORM_DIR)/config.mk
 
 # ---------------- Work dirs ----------------
 export DESIGN_NICKNAME ?= $(DESIGN_NAME)
-export FLOW_VARIANT    ?= base   # can be openroad / cadence / hybrid
+# can be openroad / cadence / hybrid
+export FLOW_VARIANT    ?= base
 export PIN3D_VIEW_IMPL ?= tcl
+# 3D frontend targets load config2d.mk but publish into the 3D experiment tree.
+export WORK_PLATFORM   ?= $(if $(filter cds-coarse-synth cds-coarse-partition ord-coarse-partition cds-per-tier-synth cds-3dsyn-handoff ord-3dsyn-handoff,$(MAKECMDGOALS)),$(3D_PLATFORM),$(PLATFORM))
 
-export LOG_DIR     ?= $(WORK_HOME)/logs/$(PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
-export OBJECTS_DIR ?= $(WORK_HOME)/objects/$(PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
-export REPORTS_DIR ?= $(WORK_HOME)/reports/$(PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
-export RESULTS_DIR ?= $(WORK_HOME)/results/$(PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
+export LOG_DIR     ?= $(WORK_HOME)/logs/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
+export OBJECTS_DIR ?= $(WORK_HOME)/objects/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
+export REPORTS_DIR ?= $(WORK_HOME)/reports/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
+export RESULTS_DIR ?= $(WORK_HOME)/results/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
+export CTS3D_WORK_DIR ?= $(OBJECTS_DIR)/3dcts
 
 # ---------------- Shell / time ----------------
 SHELL       := /usr/bin/env bash
@@ -99,6 +109,7 @@ export EXTRACT_EVAL_METRICS_PY ?= $(UTILS_DIR)/extract_eval_metrics.py
 OPENROAD_ARGS = -no_init -threads ${NUM_CORES} -exit
 OPENROAD_CMD  = $(OPENROAD_EXE) $(OPENROAD_ARGS)
 YOSYS_FLAGS  += -v 3
+export YOSYS_FLAGS
 
 # Cadence toolchain
 export GENUS_EXE   ?= $(shell which genus)
@@ -178,12 +189,17 @@ export ABC_AREA ?= 0
 # Global floorplan args
 export PLACE_PINS_ARGS
 
-export GPL_TIMING_DRIVEN ?= 1
+# Preserve the imported 2D buffer trees by default during upper/bottom GPL.
+# Fixed HBT timing or no-resize mode also enables timing-driven placement.
+export GPL_TIMING_DRIVEN ?= 0
 export GPL_TIMING_DRIVEN_NO_RESIZE ?= 0
+export GPL_HBT_INFO GPL_HBT_MAPIDX OPENROAD_OPT_LG_ONLY
 export GPL_ROUTABILITY_DRIVEN ?= 1
 
 export ENABLE_DPO ?= 1
 export DPO_MAX_DISPLACEMENT ?= 5 1
+export DP_3D_MAX_DISPLACEMENT ?= $(DPO_MAX_DISPLACEMENT)
+export DP_3D_MARGIN ?= $(CORE_MARGIN)
 
 # Public CTS knobs. Keep this list short and documented.
 export CTS_LAYER ?= bottom
@@ -299,30 +315,47 @@ ord-io:
 	@$(call _mkstdirs)
 	$(call _or,$(OPENROAD_SCRIPTS_DIR)/io_placement_random.tcl,$(LOG_DIR)/2_2_floorplan_io.log)
 
-# ----- 2Dpre: synth + floorplan + IO + tier partition + copy to *_3D -----
+.PHONY: ord-2d-opt
+ord-2d-opt:
+	@echo "[ORD] Technology-dependent 2D optimization"
+	@$(call _mkstdirs)
+	@mkdir -p "$(LOG_DIR)/2_2_floorplan_io_opt"
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/1_synthesis_input.log,TECH_OPT_MODE=baseline $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/2_optimize.log,TECH_OPT_MODE=optimize $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+
+# ----- 2Dpre: floorplan + IO + technology-dependent optimization -----
 .PHONY: ord-preplace
 ord-preplace:
 	@echo "[ORD] Pre-place wrapper"
 	@$(MAKE) --no-print-directory ord-floorplan
 	@$(MAKE) --no-print-directory ord-io
+	@$(MAKE) --no-print-directory ord-2d-opt
 
 .PHONY: ord-tier-partition
 ord-tier-partition:
 	@echo "[ORD] Tier partition"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_tritonpart.log,$(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition.tcl)
-	@echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"
-	@mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
-	@cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true
+	@if [[ "$(abspath $(RESULTS_DIR))" == "$(abspath $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT))" ]]; then \
+	  echo "[ORD] Results already use the $(3D_PLATFORM) directory"; \
+	else \
+	  echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"; \
+	  mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT); \
+	  cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true; \
+	fi
 
 .PHONY: ord-test-partition
 ord-test-partition:
 	@echo "[ORD] Tier partition experiment"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_tritonpart.log,$(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition_experiment.tcl)
-	@echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"
-	@mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
-	@cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true
+	@if [[ "$(abspath $(RESULTS_DIR))" == "$(abspath $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT))" ]]; then \
+	  echo "[ORD] Results already use the $(3D_PLATFORM) directory"; \
+	else \
+	  echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"; \
+	  mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT); \
+	  cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true; \
+	fi
 
 # ----- 3D init -----
 .PHONY: ord-pre-tcl
@@ -446,6 +479,13 @@ ord-gp2lg:
 	@$(call _mkstdirs)
 	$(call _or,$(OPENROAD_SCRIPTS_DIR)/handoff_copy_gp2lg.tcl,$(LOG_DIR)/3_3_gp2lg.log)
 
+.PHONY: ord-detail-place-3d
+ord-detail-place-3d:
+	@echo "[ORD] True 3D detailed placement"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_detail_place_3d_repair.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DDP_DIR)/detail_place_3d_repair_stage.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_detail_place_3d.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DDP_DIR)/detail_place_3d.tcl)
+
 .PHONY: ord-legalize-upper
 ord-legalize-upper:
 	@echo "[ORD] Legalize upper"
@@ -476,12 +516,25 @@ ord-cts-post:
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_post.log,LEF_FILES="$(LEF_FILES_CTS_RECEIVE)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts_post.tcl)
 
+.PHONY: ord-cts-3d
+ord-cts-3d:
+	@echo "[ORD] True 3D CTS"
+	@$(call _mkstdirs)
+	@mkdir -p "$(CTS3D_WORK_DIR)"
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d.log,. "$(SCRIPTS_3DCTS_DIR)/cts_params.env"; LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_owner_legalize.log,LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(CTS_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_raw.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(CTS_LAYER).tcl" CTS3D_WRITE_CANONICAL=0 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_receive_legalize.log,LEF_FILES="$(LEF_FILES_CTS_RECEIVE)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(COVER_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(COVER_LAYER).tcl" CTS3D_WRITE_CANONICAL=1 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
+
 .PHONY: ord-route
 ord-route:
 	@echo "[ORD] Route"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_grt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_route.tcl)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_route.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/detail_route.tcl)
+
+.PHONY: ord-route-3d-cts
+ord-route-3d-cts: export SKIP_INCREMENTAL_REPAIR := $(CTS3D_SKIP_INCREMENTAL_REPAIR)
+ord-route-3d-cts: ord-route
 
 .PHONY: ord-final
 ord-final:
@@ -508,7 +561,8 @@ ord-3d-flow:
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-pre
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-floorplan
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-io
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-split-net
+# Skip splitting in the default flow; retain ord-3d-split-net for explicit use.
+#	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-split-net
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-upper
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-bottom
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-pdn-only
@@ -613,12 +667,108 @@ ord-hotspot:
 # =========================================
 # ============== Cadence (cds-*) ==========
 # =========================================
+export GENUS_SYNTHESIS_TIMING_MARGIN_ENABLE ?= 1
+export GENUS_SYNTHESIS_MAX_FANOUT ?= 64
+
 .PHONY: cds-synth
 cds-synth:
 	@echo "[CDS] Genus synthesis"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/1_genus.log,$(TIME_CMD) $(GENUS_CMD) -overwrite -log $(LOG_DIR)/cadence_1_genus.log -f $(CADENCE_SCRIPTS_DIR)/run_genus.tcl)
 	@cp -f $(SDC_FILE) $(RESULTS_DIR)/1_synth.sdc 2>/dev/null || true
+
+# ----- 3D-Syn coarse-grained synthesis -----
+export SYN3D_COARSE_UNIT_KEEP_MODE ?= all
+export SYN3D_COARSE_SYNTH_DIR ?= $(OBJECTS_DIR)/3dsyn/coarse_synth
+export SYN3D_PLATFORM ?= $(3D_PLATFORM)
+export SYN3D_PLATFORM_DIR ?= $(3D_PLATFORM_DIR)
+export SYN3D_PER_TIER_SYNTH_DIR ?= $(OBJECTS_DIR)/3dsyn/per_tier_synth
+export SYN3D_HANDOFF_DIR ?= $(OBJECTS_DIR)/3dsyn/handoff
+export SYN3D_GENUS_OPT_MODE ?= normal
+export SYN3D_HBT_MODEL_MODE ?= direct
+export SYN3D_HBT_R_SCALE ?= 0
+export SYN3D_HBT_C_SCALE ?= 0.25
+# Cross-tier interconnect resistance in ohms.
+export SYN3D_HBT_R_OHM ?= $(if $(filter direct,$(SYN3D_HBT_MODEL_MODE)),1.0,)
+# Cross-tier interconnect capacitance in fF.
+export SYN3D_HBT_C_FF ?= $(if $(filter direct,$(SYN3D_HBT_MODEL_MODE)),0.5,)
+export SYN3D_BACKEND_PREPLACE_OPT ?= 1
+
+.PHONY: cds-coarse-synth
+cds-coarse-synth: prep-libs
+	@echo "[CDS][3D-Syn] Coarse-grained synthesis"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/1_3dsyn_coarse_synth.log,/usr/bin/env \
+	  DONT_USE_LIBS="$(DONT_USE_LIBS)" \
+	  DONT_USE_SC_LIB="$(DONT_USE_SC_LIB)" \
+	  LIB_SYNTH="$(DONT_USE_LIBS)" \
+	  LIB_FILES="$(LIB_FILES)" \
+	  LIB_DIR="$(LIB_DIR)" \
+	  LEF_DIR="$(LEF_DIR)" \
+	  TECH_LEF="$(TECH_LEF)" \
+	  SC_LEF="$(SC_LEF)" \
+	  ADDITIONAL_LEFS="$(ADDITIONAL_LEFS)" \
+	  VERILOG_FILES="$(VERILOG_FILES)" \
+	  SDC_FILE="$(SDC_FILE)" \
+	  DESIGN_NAME="$(DESIGN_NAME)" \
+	  SYNTH_ARGS="$(SYNTH_ARGS)" \
+	  SYNTH_HIERARCHICAL="$(SYNTH_HIERARCHICAL)" \
+	  ABC_AREA="$(ABC_AREA)" \
+	  ADDER_MAP_FILE="$(ADDER_MAP_FILE)" \
+	  LATCH_MAP_FILE="$(LATCH_MAP_FILE)" \
+	  CLKGATE_MAP_FILE="$(CLKGATE_MAP_FILE)" \
+	  MAX_UNGROUP_SIZE="$(MAX_UNGROUP_SIZE)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/coarse_synth/run_coarse_synth.sh)
+
+.PHONY: cds-coarse-partition
+cds-coarse-partition:
+	@echo "[CDS][3D-Syn] Coarse-grained tier partitioning"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3dsyn_coarse_partition.log,/usr/bin/env \
+	  DESIGN_CONFIG="$(DESIGN_CONFIG)" \
+	  ADDITIONAL_LEFS="$(ADDITIONAL_LEFS)" \
+	  ADDITIONAL_LIBS="$(ADDITIONAL_LIBS)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/coarse_partition/run_cds_coarse_partition.sh)
+
+.PHONY: ord-coarse-partition
+ord-coarse-partition:
+	@echo "[ORD][3D-Syn] Coarse-grained tier partitioning"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3dsyn_coarse_partition.log,/usr/bin/env \
+	  DESIGN_CONFIG="$(DESIGN_CONFIG)" \
+	  ADDITIONAL_LEFS="$(ADDITIONAL_LEFS)" \
+	  ADDITIONAL_LIBS="$(ADDITIONAL_LIBS)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/coarse_partition/run_ord_coarse_partition.sh)
+
+.PHONY: cds-per-tier-synth
+cds-per-tier-synth:
+	@echo "[CDS][3D-Syn] HBT-aware per-tier synthesis"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_3dsyn_per_tier_synth.log,/usr/bin/env \
+	  DESIGN_NAME="$(DESIGN_NAME)" \
+	  SDC_FILE="$(SDC_FILE)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/per_tier_synth/run_per_tier_synth.sh)
+
+.PHONY: cds-3dsyn-handoff
+cds-3dsyn-handoff:
+	@echo "[CDS][3D-Syn] Backend handoff"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_3dsyn_handoff.log,/usr/bin/env \
+	  DESIGN_CONFIG="$(DESIGN_CONFIG)" \
+	  DESIGN_NAME="$(DESIGN_NAME)" \
+	  SDC_FILE="$(SDC_FILE)" \
+	  SYN3D_BACKEND_PREPLACE_OPT="$(SYN3D_BACKEND_PREPLACE_OPT)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/handoff/run_cds_handoff.sh)
+
+.PHONY: ord-3dsyn-handoff
+ord-3dsyn-handoff: prep-libs
+	@echo "[ORD][3D-Syn] Backend handoff"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_3dsyn_handoff.log,/usr/bin/env \
+	  DESIGN_NAME="$(DESIGN_NAME)" \
+	  SDC_FILE="$(SDC_FILE)" \
+	  SYN3D_BACKEND_PREPLACE_OPT="$(SYN3D_BACKEND_PREPLACE_OPT)" \
+	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/handoff/run_ord_handoff.sh)
 
 .PHONY: cds-preplace
 cds-preplace:
@@ -641,7 +791,10 @@ cds-3d-flow-2dpart:
 
 .PHONY: cds-tier-partition
 cds-tier-partition:
-	@echo "[CDS] Tier partition via ord-tier-partition"
+	@echo "[CDS] Build OpenDB handoff for TritonPart"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_cds_partition_handoff.log,$(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cds_partition_handoff.tcl)
+	@echo "[CDS] Tier partition via OpenROAD/TritonPart"
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-tier-partition
 
 .PHONY: cds-pre
@@ -827,6 +980,10 @@ cds-postroute-owner:
 cds-final:
 	@echo "[CDS] Final"
 	@$(call _mkstdirs)
+	@if [[ "$(DESIGN_DIMENSION)" == "2D" && ! -f "$(RESULTS_DIR)/5_route.sdc" ]]; then \
+		echo "[CDS] Publish 2D final SDC: 1_synth.sdc -> 5_route.sdc"; \
+		cp -f "$(RESULTS_DIR)/1_synth.sdc" "$(RESULTS_DIR)/5_route.sdc"; \
+	fi
 	$(call _run_with_tmp_log,$(LOG_DIR)/6_final.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_final.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_final.tcl)
 	@echo "[CDS] Extract eval JSON"
 	@$(PYTHON_EXE) "$(EXTRACT_EVAL_METRICS_PY)" \

@@ -75,9 +75,9 @@ if {$::PAR_BAL_HI < $::PAR_BAL_LO} {
 set ::PAR_FIXED_SEED 1
 
 # hb_layer density-based cut budget knobs
-set ::HB_CUT_LAYER         "hb_layer"
-set ::HB_LAYER_WIDTH_UM    0.5
-set ::HB_LAYER_SPACING_UM  0.5
+set ::HB_CUT_LAYER         [_get HB_CUT_LAYER "hb_layer"]
+set ::HB_LAYER_WIDTH_UM    [expr {double([_get HB_LAYER_WIDTH_UM 0.5])}]
+set ::HB_LAYER_SPACING_UM  [expr {double([_get HB_LAYER_SPACING_UM 0.5])}]
 set ::HB_LAYER_RES_OHM     0.02
 set ::HB_VIA_DENSITY       0.5
 set ::CUTS_PER_NET         1
@@ -97,6 +97,14 @@ if {$::PIN_PARTITION_MODE_B != 0 && $::PIN_PARTITION_MODE_B != 1} {
 # Load design + floorplan
 # ------------------------------------------------------------
 load_design 2_2_floorplan_io.odb 1_synth.sdc "Start Triton Partitioning (N-point sweep)"
+
+# STA parasitics are not persisted in the OpenDB checkpoint. Rebuild them in
+# this process before timing-aware partitioning when IO feedback is enabled.
+# The independent switch permits an RC-matched control without moving its IO.
+if {[_get PIN3D_IO_FEEDBACK 0] || [_get PIN3D_PARTITION_ESTIMATE_RC 0]} {
+  estimate_parasitics -placement
+  puts "IO-FEEDBACK: refreshed placement parasitics before timing-aware partitioning"
+}
 
 set fp_def [file join $::env(RESULTS_DIR) 2_2_floorplan_io.def]
 if {![file exists $fp_def]} {

@@ -1,0 +1,16 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN hbt_placement_rc ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 50000 50000 ) ;
+COMPONENTS 3 ;
+  - src BUF_X1_bottom + PLACED ( 2000 2000 ) N ;
+  - dst BUFx2_ASAP7_75t_R_upper + PLACED ( 10000 2000 ) N ;
+  - peer BUFx2_ASAP7_75t_R_upper + PLACED ( 15000 2000 ) N ;
+END COMPONENTS
+NETS 2 ;
+  - crossing ( src Z ) ( dst A ) + USE SIGNAL ;
+  - local ( dst Y ) ( peer A ) + USE SIGNAL ;
+END NETS
+END DESIGN

@@ -32,6 +32,7 @@ handoff_log_paths $stage_paths
 utl::set_metrics_stage "cts__{}"
 load_design $DEF_IN $SDC_IN "Starting CTS..."
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/cts_stage_common.tcl
 set before_report [file join $LOG_DIR "cts.before.nets"]
 set after_report [file join $LOG_DIR "cts.after.nets"]
@@ -53,7 +54,8 @@ set requested_allow_net [or_cts_requested_allow_net $active_tier]
 set effective_allow_net [or_cts_effective_allow_net $active_tier]
 or_cts_report_stage_banner "owner-tree" $active_tier $fixed_tier $requested_allow_net $effective_allow_net
 or_cts_set_fixed_tier_status $fixed_tier FIRM
-apply_tier_policy $active_tier -fixlib 1 -allow_net $effective_allow_net -skip_clock_nets 1
+apply_tier_policy $active_tier -fixlib 1 -allow_net $effective_allow_net \
+  -skip_clock_nets 1 -inactive_cell_mask 0
 report_cross_tier_snapshot $before_report -label "cts before"
 report_mixed_fanout_snapshot $mixed_before_report -label "cts before"
 report_split_structure_snapshot $split_before_report -label "cts before"
@@ -86,7 +88,7 @@ if {$owner_repair_clock_nets} {
 } else {
   puts "INFO(OR): OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS=0, skipping extra owner-tree repair_clock_nets."
 }
-set result [catch {detailed_placement} msg]
+set result [catch {pin3d_detailed_placement} msg]
 if {$result != 0} {
   save_progress 4_0_cts_error
   puts "Detailed placement failed in CTS owner-tree: $msg"
@@ -99,13 +101,17 @@ set err [catch {check_placement -verbose} err_message]
 if {$err} {
   puts "WARNING: $err_message"
 }
+# CTS must reconnect clock ITerms on both dies.  Once clock construction is
+# complete, restore the inactive-die lock before data-path repair_timing.
+_apply_inactive_tier_cell_dont_touch $active_tier 0
+
 set skip_cts_post_repair 0
 if {[info exists ::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)]} {
   set skip_cts_post_repair $::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)
 }
 if {!$skip_cts_post_repair} {
-  repair_timing_helper
-  set result [catch {detailed_placement} msg]
+  or_cts_repair_timing_with_error_checkpoint 4_0_cts_timing_error
+  set result [catch {pin3d_detailed_placement} msg]
   if {$result != 0} {
     save_progress 4_0_cts_error
     puts "Detailed placement failed in CTS owner-tree repair: $msg"
@@ -122,6 +128,11 @@ if {!$skip_cts_post_repair} {
 
 or_cts_set_fixed_tier_status $fixed_tier PLACED
 
+set split_topology_status [pin3d_validate_and_repair_split_topology \
+  "4_0_cts" $LOG_DIR $RESULTS_DIR 0]
+if {[dict get $split_topology_status violated] > 0} {
+  error "PIN3D split topology validation failed after CTS owner-tree optimization"
+}
 pin3d_metrics_invalidate_cache
 report_cross_tier_transition $summary_report $before_report $after_report -label "cts"
 report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "cts"

@@ -39,12 +39,29 @@ set attribution_report [file join $LOG_DIR "legalize_upper.cross_tier.delta.rpt"
 # mark_insts_by_master "*bottom*" FIRM
 
 apply_tier_policy upper -fixlib 1 -allow_net upper-only
+# A legalization-only run must not insert buffers or trigger another DPL pass.
+if {![pin3d_placement_flag OPENROAD_OPT_LG_ONLY]} {
+  source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
+  set local_tree_stats [pin3d_build_local_trees_for_tier upper -report [file join $LOG_DIR "legalize_upper.local_tree.rpt"]]
+  if {[dict get $local_tree_stats buffers] > 0} {
+    log_cmd detailed_placement
+    set local_tree_topology [pin3d_validate_and_repair_split_topology "3_5_lg_upper_local_tree" $LOG_DIR $RESULTS_DIR 0]
+    if {[dict get $local_tree_topology violated] > 0} {
+      error "PIN3D split topology validation failed after upper local-tree construction"
+    }
+  }
+}
 report_cross_tier_snapshot $before_report -label "legalize_upper before"
 report_mixed_fanout_snapshot $mixed_before_report -label "legalize_upper before"
 report_split_structure_snapshot $split_before_report -label "legalize_upper before"
 
 source $::env(OPENROAD_SCRIPTS_DIR)/opt_lg_design.tcl
 pin3d_metrics_invalidate_cache
+set split_topology_status [pin3d_validate_and_repair_split_topology \
+  "3_5_lg_upper" $LOG_DIR $RESULTS_DIR 0]
+if {[dict get $split_topology_status violated] > 0} {
+  error "PIN3D split topology validation failed after upper legalization"
+}
 report_cross_tier_transition $summary_report $before_report $after_report -label "legalize_upper"
 report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "legalize_upper"
 report_split_structure_transition $split_summary_report $split_before_report $split_after_report -label "legalize_upper"

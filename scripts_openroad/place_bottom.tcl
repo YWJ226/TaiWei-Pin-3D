@@ -47,15 +47,11 @@ report_cross_tier_snapshot $before_report -label "place_bottom before"
 report_mixed_fanout_snapshot $mixed_before_report -label "place_bottom before"
 report_split_structure_snapshot $split_before_report -label "place_bottom before"
 
-set hbt_args {}
-append_env_var hbt_args GPL_HBT_INFO -hbt_info 1
-append_env_var hbt_args GPL_HBT_MAPIDX -hbt_mapidx 1
-set timing_args $hbt_args
-append_env_var timing_args GPL_TIMING_DRIVEN_NO_RESIZE -timing_driven_no_resize 0
+lassign [pin3d_tier_placement_args] global_placement_args hbt_args
 log_cmd global_placement -density $place_density \
     -pad_left $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
     -pad_right $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
-    -routability_driven -timing_driven {*}$timing_args
+    {*}$global_placement_args
 pin3d_metrics_invalidate_cache
 report_cross_tier_transition $summary_report $before_report $after_report -label "place_bottom"
 report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "place_bottom"

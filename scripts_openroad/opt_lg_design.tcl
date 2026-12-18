@@ -1,23 +1,12 @@
 # start opt_lg_design.tcl
 puts "Starting opt_lg_design.tcl..."
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 
-proc _opt_lg_env_flag {name default_value} {
-  if {![info exists ::env($name)] || $::env($name) eq ""} {
-    return $default_value
-  }
-  set key [string tolower [string trim $::env($name)]]
-  switch -- $key {
-    "1" - "on" - "true" - "yes" - "enabled" { return 1 }
-    "0" - "off" - "false" - "no" - "disabled" { return 0 }
-    default { return $default_value }
-  }
-}
-
-if {[_opt_lg_env_flag OPENROAD_OPT_LG_ONLY 0]} {
+if {[pin3d_placement_flag OPENROAD_OPT_LG_ONLY]} {
   set pad $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
   set_placement_padding -global -left $pad -right $pad
   puts "LG_ONLY detailed_placement"
-  detailed_placement
+  pin3d_detailed_placement
   puts "LG_ONLY detailed_placement complete"
   # The calling tier script reports timing on this legalized layout.
   estimate_parasitics -placement
@@ -26,13 +15,13 @@ if {[_opt_lg_env_flag OPENROAD_OPT_LG_ONLY 0]} {
 
 estimate_parasitics -placement
 
-set enable_repair_design [_opt_lg_env_flag OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN 1]
-set enable_tie_fanout [_opt_lg_env_flag OPENROAD_OPT_LG_ENABLE_TIE_FANOUT 1]
+set enable_repair_design [pin3d_placement_flag OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN 1]
+set enable_tie_fanout [pin3d_placement_flag OPENROAD_OPT_LG_ENABLE_TIE_FANOUT 1]
 
 puts "Perform buffer insertion..."
 
 if {$enable_repair_design} {
-  repair_timing_helper
+  pin3d_repair_timing_helper
 } else {
   puts "Skip repair_design because OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN=off"
 }
@@ -62,15 +51,16 @@ set_placement_padding -global \
     -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
 
 puts "detailed_placement"
-[catch { detailed_placement } ]
+pin3d_detailed_placement
 
 puts "improve_placement"
-[catch { improve_placement } ]
+log_cmd improve_placement
 
 puts "optimize_mirroring"
-[catch {optimize_mirroring} ]
+log_cmd optimize_mirroring
 
-[catch { detailed_placement } ]
+pin3d_detailed_placement
+log_cmd check_placement -verbose
 
 estimate_parasitics -placement
 

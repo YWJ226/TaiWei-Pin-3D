@@ -49,7 +49,27 @@ report_cross_tier_snapshot $before_report -label "tdp before"
 report_mixed_fanout_snapshot $mixed_before_report -label "tdp before"
 report_split_structure_snapshot $split_before_report -label "tdp before"
 
-log_cmd timing_detailed_placement -max_displacement {10 10}
+# Share the official 3D-DP technology and capacity rules. This stage consumes
+# the original gp2lg handoff and keeps its private HBT grid separate from 3ddp.
+set dp_dir $::env(SCRIPTS_3DDP_DIR)
+source [file join $dp_dir detail_place_3d_config.tcl]
+source [file join $dp_dir detail_place_3d_checks.tcl]
+set tdp_config [3d_dp_resolve_config]
+set hbt_json [file join $OBJECTS_DIR tdp hbt_array.json]
+set generate_cmd [list [_get PYTHON_EXE python3] [file join $dp_dir generate_hbt_array.py] \
+  --max-core-utilization [dict get $tdp_config hbt_max_core_utilization] \
+  --required-connections [3d_dp_cross_tier_net_count] \
+  --source-def $DEF_IN \
+  --source-lef [dict get $tdp_config hbt_source_lef] \
+  --design-config $::env(DESIGN_CONFIG) \
+  --output $hbt_json]
+puts "INFO(TDP): [exec {*}$generate_cmd 2>@1]"
+
+log_cmd timing_detailed_placement \
+  -tech [dict get $tdp_config tech] \
+  -hbt $hbt_json \
+  -max_displacement {10 10} \
+  -m [dict get $tdp_config margin]
 
 pin3d_metrics_invalidate_cache
 report_cross_tier_transition $summary_report $before_report $after_report -label "tdp"

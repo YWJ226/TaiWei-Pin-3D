@@ -1526,6 +1526,135 @@ proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}}
   }
 }
 
+proc _pin3d_boolean_env {name default_value} {
+  if {![info exists ::env($name)] || $::env($name) eq ""} {
+    return $default_value
+  }
+  set value [string tolower [string trim $::env($name)]]
+  return [expr {$value ni {0 false off no}}]
+}
+
+proc _set_inst_dont_touch_flags {insts protect quiet} {
+  set touched 0
+  set verified 0
+  set failures 0
+  set target_state [expr {$protect ? 1 : 0}]
+  foreach inst $insts {
+    if {[catch {set inst_name [$inst getName]} err]} {
+      incr failures
+      if {!$quiet} {
+        puts "WARN(OR): cannot read ODB instance name for dont_touch=$target_state : $err"
+      }
+      continue
+    }
+    if {[catch {$inst setDoNotTouch $target_state} err]} {
+      incr failures
+      if {!$quiet} {
+        puts "WARN(OR): cannot set ODB instance $inst_name dont_touch=$target_state : $err"
+      }
+      continue
+    }
+    incr touched
+    if {[catch {set actual_state [$inst isDoNotTouch]} err]} {
+      incr failures
+      if {!$quiet} {
+        puts "WARN(OR): cannot verify ODB instance $inst_name dont_touch state : $err"
+      }
+      continue
+    }
+    if {[expr {$actual_state ? 1 : 0}] != $target_state} {
+      incr failures
+      if {!$quiet} {
+        puts "WARN(OR): ODB instance $inst_name dont_touch verification failed expected=$target_state actual=$actual_state"
+      }
+      continue
+    }
+    incr verified
+  }
+  return [dict create requested [llength $insts] touched $touched verified $verified failures $failures]
+}
+
+proc _apply_inactive_tier_cell_dont_touch {active_tier quiet} {
+  if {![_pin3d_boolean_env PIN3D_INACTIVE_TIER_DONT_TOUCH 1]} {
+    if {!$quiet} {
+      puts "INFO(OR): PIN3D_INACTIVE_TIER_DONT_TOUCH=off; cell mask skipped"
+    }
+    return
+  }
+
+  set active_insts {}
+  set inactive_insts {}
+  foreach inst [[ord::get_db_block] getInsts] {
+    set inst_tier [_or_inst_tier $inst]
+    if {$inst_tier eq "split_buffer"} {
+      continue
+    }
+    if {$inst_tier ni {upper bottom}} {
+      continue
+    }
+    if {$inst_tier eq $active_tier} {
+      lappend active_insts $inst
+    } else {
+      lappend inactive_insts $inst
+    }
+  }
+
+  set active_result [_set_inst_dont_touch_flags $active_insts 0 $quiet]
+  set inactive_result [_set_inst_dont_touch_flags $inactive_insts 1 $quiet]
+  set failures [expr {[dict get $active_result failures] + [dict get $inactive_result failures]}]
+  if {!$quiet} {
+    puts "INFO(OR): Tier cell mask active=$active_tier active_requested=[dict get $active_result requested] active_unlocked=[dict get $active_result verified] inactive_requested=[dict get $inactive_result requested] inactive_locked=[dict get $inactive_result verified] failures=$failures"
+  }
+  if {$failures > 0 ||
+      [dict get $active_result requested] != [dict get $active_result verified] ||
+      [dict get $inactive_result requested] != [dict get $inactive_result verified]} {
+    error "Failed to apply and verify inactive-tier cell mask for active tier $active_tier"
+  }
+}
+
+proc _release_tier_cell_dont_touch {quiet} {
+  if {![_pin3d_boolean_env PIN3D_INACTIVE_TIER_DONT_TOUCH 1]} {
+    return
+  }
+  set tier_insts {}
+  foreach inst [[ord::get_db_block] getInsts] {
+    set inst_tier [_or_inst_tier $inst]
+    if {$inst_tier eq "split_buffer" || $inst_tier ni {upper bottom}} {
+      continue
+    }
+    lappend tier_insts $inst
+  }
+  set result [_set_inst_dont_touch_flags $tier_insts 0 $quiet]
+  if {!$quiet} {
+    puts "INFO(OR): Released tier cell mask requested=[dict get $result requested] unlocked=[dict get $result verified] failures=[dict get $result failures]"
+  }
+  if {[dict get $result failures] > 0 ||
+      [dict get $result requested] != [dict get $result verified]} {
+    error "Failed to release and verify tier cell mask"
+  }
+}
+
+proc _protect_pin3d_bridge_nets {quiet {protect 1}} {
+  set records [pin3d_read_split_manifest]
+  set bridge_names [_pin3d_manifest_name_set $records bridge_net]
+  set touched 0
+  set failures 0
+  foreach net_name $bridge_names {
+    if {[_set_net_dont_touch_flag $net_name $protect 1]} {
+      incr touched
+    } else {
+      incr failures
+      if {!$quiet} {
+        puts "WARN(OR): failed to set bridge dont_touch=$protect for $net_name"
+      }
+    }
+  }
+  if {!$quiet} {
+    puts "INFO(OR): PIN3D bridge protection protect=$protect touched=$touched failures=$failures"
+  }
+  return $touched
+}
+
 # ------------------------------------------------------------
 # Apply tier policy
 # Options:
@@ -1544,6 +1673,7 @@ proc apply_tier_policy {tier args} {
     -rebuild_rows 1
     -skip_clock_nets 0
     -protect_split_buffers 1
+    -inactive_cell_mask 1
   }
   if {([llength $args] % 2) != 0} {
     error "apply_tier_policy: args must be key-value pairs, got: $args"
@@ -1561,12 +1691,12 @@ proc apply_tier_policy {tier args} {
   set total_start_ms [clock milliseconds]
   set fixlib_start_ms $total_start_ms
 
+  if {$opt(-fixlib)} {
+    _configure_tier_dont_use $tier [_expand_libcells $dnu_up] [_expand_libcells $dnu_bot]
+  }
+
   if {$tier eq "upper"} {
     # dont_use for synthesis/placement choices
-    if {$opt(-fixlib)} { 
-      _set_dont_use [_expand_libcells $dnu_up] 
-    }
-
     set ::env(TIEHI_CELL_AND_PORT) $::env(UPPER_TIEHI_CELL_AND_PORT)
     set ::env(TIELO_CELL_AND_PORT) $::env(UPPER_TIELO_CELL_AND_PORT)
     if {[info exists ::env(UPPER_SITE)]} { set ::env(PLACE_SITE) $::env(UPPER_SITE) }
@@ -1575,10 +1705,6 @@ proc apply_tier_policy {tier args} {
       puts "INFO(OR): Tier=UPPER applied."
     }
   } else {
-    if {$opt(-fixlib)} { 
-      _set_dont_use [_expand_libcells $dnu_bot] 
-    }
-
     set ::env(TIEHI_CELL_AND_PORT) $::env(BOTTOM_TIEHI_CELL_AND_PORT)
     set ::env(TIELO_CELL_AND_PORT) $::env(BOTTOM_TIELO_CELL_AND_PORT)
     if {[info exists ::env(BOTTOM_SITE)]} { set ::env(PLACE_SITE) $::env(BOTTOM_SITE) }
@@ -1594,9 +1720,23 @@ proc apply_tier_policy {tier args} {
   }
   set fixlib_elapsed_ms [_pin3d_elapsed_ms $fixlib_start_ms]
 
-  # _protect_pin3d_split_buffers $opt(-quiet) $opt(-protect_split_buffers)
   set netmask_start_ms [clock milliseconds]
   _apply_net_class_optimization_mask $effective_allow_net $opt(-quiet) $opt(-skip_clock_nets)
+  if {$effective_allow_net eq "upper_only" || $effective_allow_net eq "bottom_only"} {
+    if {$opt(-inactive_cell_mask)} {
+      _apply_inactive_tier_cell_dont_touch $tier $opt(-quiet)
+    } else {
+      _release_tier_cell_dont_touch $opt(-quiet)
+    }
+  }
+  # Protect split topology only in stages that perform one-tier netlist
+  # optimization.  Infrastructure stages use allow_net=all and must leave the
+  # cells mutable long enough for global_connect to attach their PG pins.
+  set protect_split_topology [expr {
+    $opt(-protect_split_buffers) &&
+    ($effective_allow_net eq "upper_only" || $effective_allow_net eq "bottom_only")}]
+  _protect_pin3d_split_buffers $opt(-quiet) $protect_split_topology
+  _protect_pin3d_bridge_nets $opt(-quiet) $protect_split_topology
   set netmask_elapsed_ms [_pin3d_elapsed_ms $netmask_start_ms]
   set rebuild_elapsed_ms 0
   if {$opt(-rebuild_rows)} {
@@ -1607,4 +1747,5 @@ proc apply_tier_policy {tier args} {
   if {!$opt(-quiet)} {
     puts "INFO(OR): apply_tier_policy/$tier timing fixlib_ms=$fixlib_elapsed_ms netmask_ms=$netmask_elapsed_ms rebuild_rows_ms=$rebuild_elapsed_ms total_ms=[_pin3d_elapsed_ms $total_start_ms]"
   }
+  set ::pin3d_active_placement_tier $tier
 }

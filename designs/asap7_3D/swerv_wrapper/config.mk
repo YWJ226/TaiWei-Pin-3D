@@ -1,6 +1,11 @@
 export DESIGN_NAME = swerv_wrapper
 export PLATFORM    = asap7_3D
 
+export PIN3D_SPLIT_PORT_DRIVEN_NETS ?= 1
+export PIN3D_INACTIVE_TIER_DONT_TOUCH ?= 1
+export SKIP_INCREMENTAL_REPAIR = 0
+export SKIP_GATE_CLONING = 0
+
 export SC_LEF_UPPER_COVER ?= \
   $(PLATFORM_DIR)/lef_bottom/asap7sc7p5t_28_R_1x_220121a.bottom.lef \
   $(PLATFORM_DIR)/lef_upper/asap7sc7p5t_28_R_1x_220121a.upper.cover.lef
@@ -28,5 +33,11 @@ export DETAILED_ROUTE_END_ITERATION = 20
 export MACRO_PLACE_HALO = 1 1
 export MACRO_PLACE_HALO_UPPER = 1 1
 export MACRO_PLACE_HALO_BOTTOM = 1 1
+
+# Macro-halo row cuts leave some bottom buffers over 40um from usable rows.
+# Use this budget in bottom legalization and the owner CTS placement calls.
+ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
+ord-legalize-bottom ord-cts: private export PIN3D_DPL_MAX_DISPLACEMENT := 50 50
+endif
 
 export GLOBAL_ROUTE_ARGS = -verbose -congestion_iterations 30

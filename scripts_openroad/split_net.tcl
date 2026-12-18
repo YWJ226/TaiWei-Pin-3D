@@ -1,15 +1,10 @@
 # ============================================================
 # OpenROAD Tcl
 # File: split_net.tcl
-# Regular-buffer split pass for mixed-tier signal nets.
-#
-# This matches the Cadence split-net intent:
-#   driver -> original_net -> retained sinks + buffer input
-#   buffer -> branch_net   -> moved sinks
-#
-# The pass runs after IO placement and before macro placement. It does not
-# require a special 1-input/2-output splitter cell; it uses a regular 1-input
-# / 1-output buffer on the selected tier.
+# One destination-tier buffer per crossing signal net.
+# Mixed and pure-crossing nets share the same topology. The original net
+# retains source-tier loads and drives the destination buffer input; the new
+# branch net contains only destination-tier loads.
 # ============================================================
 
 if {![llength [info commands _or_bterm_tier]]} {
@@ -33,7 +28,7 @@ namespace eval ::tier_split_or2 {
     manifest_file            {}
     dump_cell_tier           0
     dump_pin_tier            0
-    log_skip_details         0
+    log_skip_details         1
 
     upper_inst_re            {}
     lower_inst_re            {}
@@ -47,9 +42,12 @@ namespace eval ::tier_split_or2 {
     buffer_master_lower_re   {}
 
     buffer_inst_suffix       __SPLITBUF__
+    source_buffer_suffix     __SPLITBUF__SRC
+    destination_buffer_suffix __SPLITBUF__DST
+    bridge_net_suffix        __BRIDGE
     branch_net_suffix        __BRANCH
 
-    require_both_sink_tiers  1
+    require_both_sink_tiers  0
     skip_port_driven_nets    1
     skip_clock_nets          1
     util_safe                0.60
@@ -73,3 +71,4 @@ namespace eval ::tier_split_or2 {
 if {![llength [info commands ::tier_split_or2::run]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/split_net_impl.tcl
 }
+source $::env(OPENROAD_SCRIPTS_DIR)/single_destination_split_impl.tcl

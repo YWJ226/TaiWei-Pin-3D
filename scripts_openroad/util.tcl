@@ -134,6 +134,39 @@ proc env_var_or_empty { env_var } {
   return ""
 }
 
+proc pin3d_placement_flag {name {default_value 0}} {
+  if {![info exists ::env($name)] || $::env($name) eq ""} {
+    return $default_value
+  }
+  set key [string tolower [string trim $::env($name)]]
+  switch -- $key {
+    "1" - "on" - "true" - "yes" - "enabled" { return 1 }
+    "0" - "off" - "false" - "no" - "disabled" { return 0 }
+    default { return $default_value }
+  }
+}
+
+# Use one fixed HBT assignment for both GPL and the placement RC report.
+# OpenROAD requires -timing_driven with either -hbt_info or no-resize.
+proc pin3d_tier_placement_args {} {
+  if {[env_var_exists_and_non_empty GPL_HBT_MAPIDX] && ![env_var_exists_and_non_empty GPL_HBT_INFO]} {
+    error "GPL_HBT_MAPIDX requires GPL_HBT_INFO"
+  }
+  set hbt_args {}
+  append_env_var hbt_args GPL_HBT_INFO -hbt_info 1
+  append_env_var hbt_args GPL_HBT_MAPIDX -hbt_mapidx 1
+
+  set gpl_args [list -routability_driven]
+  set no_resize [pin3d_placement_flag GPL_TIMING_DRIVEN_NO_RESIZE]
+  if {[pin3d_placement_flag GPL_TIMING_DRIVEN] || $no_resize || [llength $hbt_args]} {
+    lappend gpl_args -timing_driven {*}$hbt_args
+  }
+  if {$no_resize} {
+    lappend gpl_args -timing_driven_no_resize
+  }
+  return [list $gpl_args $hbt_args]
+}
+
 proc find_macros { } {
   set macros ""
 
